@@ -25,7 +25,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: chess/package-lock.json }
       - run: npm ci && npx puppeteer browsers install chrome-headless-shell
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: ffmpeg
+        run: for i in 1 2 3; do timeout 180 sudo apt-get update -qq && timeout 240 sudo apt-get install -y -qq ffmpeg > /dev/null && break; sleep 5; done; which ffmpeg
       - name: Render my part
         run: |
           N=$(python3 -c "import json,math;print(math.ceil(json.load(open('daily/spec.json'))['total']*30))")
@@ -54,7 +55,8 @@ jobs:
         run: |
           pip install -q numpy scipy
           python3 battle/pick.py "${{ github.event.inputs.game }}" daily/spec.json
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: ffmpeg
+        run: for i in 1 2 3; do timeout 180 sudo apt-get update -qq && timeout 240 sudo apt-get install -y -qq ffmpeg > /dev/null && break; sleep 5; done; which ffmpeg
       - uses: actions/cache/restore@v4
         with: { path: chess/seg, key: 'seg-${{ github.run_id }}-0', fail-on-cache-miss: true }
       - uses: actions/cache/restore@v4
