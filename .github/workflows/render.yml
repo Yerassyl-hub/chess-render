@@ -1,0 +1,111 @@
+name: render
+# Renders the chess reel of the day (EN + RU, sound effects only) on 20 runners in parallel
+# and publishes it as the release "latest". The private bot picks it up from there.
+on:
+  schedule:
+    - cron: '0 8 * * *'   # 13:00 Almaty
+  workflow_dispatch:
+    inputs:
+      game: { description: 'game id (empty = next by date)', required: false, default: '' }
+concurrency: { group: render, cancel-in-progress: false }
+permissions: { contents: write }
+env: { PARTS: 20, WORKERS: 4 }
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy: { matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] } }
+    defaults: { run: { working-directory: chess } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build spec
+        run: |
+          pip install -q chess
+          python3 daily/gen_spec.py $(python3 pick.py "${{ github.event.inputs.game }}") daily/spec.json
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: chess/package-lock.json }
+      - run: npm ci && npx puppeteer browsers install chrome-headless-shell
+      - name: Render my part
+        run: |
+          N=$(python3 -c "import json,math;print(math.ceil(json.load(open('daily/spec.json'))['total']*30))")
+          P=${{ matrix.part }}; A=$((N*P/PARTS)); B=$((N*(P+1)/PARTS))
+          for w in $(seq 0 $((WORKERS-1))); do
+            a=$((A+(B-A)*w/WORKERS)); b=$((A+(B-A)*(w+1)/WORKERS))
+            PORT=$((8801+w)) node render3.mjs spec.json out $a $b > r$w.log 2>&1 &
+          done
+          wait; tail -n 2 r*.log
+          test $(ls out/en | wc -l) -ge $((B-A))
+          mkdir -p seg
+          for L in en ru; do
+            ffmpeg -v error -y -framerate 30 -start_number $A -i out/$L/f_%05d.jpg -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p seg/${L}_$P.mp4
+          done
+      - uses: actions/cache/save@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-${{ matrix.part }}' }
+  assemble:
+    needs: render
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: chess } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Build spec
+        run: |
+          pip install -q chess numpy scipy
+          python3 daily/gen_spec.py $(python3 pick.py "${{ github.event.inputs.game }}") daily/spec.json
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-0', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-1', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-2', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-3', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-4', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-5', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-6', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-7', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-8', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-9', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-10', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-11', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-12', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-13', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-14', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-15', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-16', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-17', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-18', fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: chess/seg, key: 'seg-${{ github.run_id }}-19', fail-on-cache-miss: true }
+      - name: Sound effects + join
+        run: |
+          mkdir -p reel && cp daily/spec.json reel/spec.json && date -u +%F > reel/date.txt
+          python3 daily/audio.py daily/spec.json sfx.wav
+          for L in en ru; do
+            for P in $(seq 0 $((PARTS-1))); do echo "file 'seg/${L}_$P.mp4'"; done > list_$L.txt
+            ffmpeg -v error -y -f concat -safe 0 -i list_$L.txt -i sfx.wav -map 0:v -map 1:a -c:v copy \
+              -c:a aac -b:a 192k -af loudnorm=I=-14:TP=-1.5 -shortest -movflags +faststart reel/reel_${L}_sfx.mp4
+          done
+      - name: Publish as release "latest"
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Chess reel of the day" --notes "Overwritten every day."
+          gh release upload latest reel/reel_en_sfx.mp4 reel/reel_ru_sfx.mp4 reel/spec.json reel/date.txt --clobber
