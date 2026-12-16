@@ -1,0 +1,300 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;background:#000}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const W = 720, H = 1280;
+const params = new URLSearchParams(location.search);
+const D = await (await fetch('/daily/' + (params.get('spec') || 'spec.json'))).json();
+const LOG = D.log, TIMES = D.times, N = LOG.length, T_END = D.T_END, TOTAL = D.TOTAL;
+const BW = D.W, BH = D.H, NPC = D.P0.length;
+
+const fonts = [
+  ['Russo', '/node_modules/@fontsource/russo-one/files/russo-one-cyrillic-400-normal.woff2', 'U+0400-04FF'],
+  ['Russo', '/node_modules/@fontsource/russo-one/files/russo-one-latin-400-normal.woff2', 'U+0000-00FF,U+2014,U+2026,U+2019'],
+  ['Corm', '/node_modules/@fontsource/cormorant-garamond/files/cormorant-garamond-cyrillic-700-normal.woff2', 'U+0400-04FF'],
+  ['Corm', '/node_modules/@fontsource/cormorant-garamond/files/cormorant-garamond-latin-700-normal.woff2', 'U+0000-00FF,U+2014,U+2026'],
+];
+for (const [fam, url, range] of fonts) { const f = new FontFace(fam, `url(${url})`, { unicodeRange: range }); await f.load(); document.fonts.add(f); }
+
+function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const easeIO = x => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const lerp = (a, b, u) => a + (b - a) * u;
+
+// ---------- renderer ----------
+const glc = document.createElement('canvas'); glc.width = W; glc.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glc, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.85;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const out = document.createElement('canvas'); out.width = W; out.height = H; document.body.appendChild(out);
+const ctx = out.getContext('2d');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05060b);
+scene.fog = new THREE.Fog(0x05060b, 30, 60);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.3;
+const camera = new THREE.PerspectiveCamera(46, W / H, 0.05, 200);
+
+// ---------- board ----------
+const S = 0.5; // square size
+const sx = c => (c - (BW - 1) / 2) * S, sz = r => (r - (BH - 1) / 2) * S;
+function boardTex() {
+  const px = 64, c = document.createElement('canvas'); c.width = BW * px; c.height = BH * px; const g = c.getContext('2d');
+  for (let r = 0; r < BH; r++) for (let k = 0; k < BW; k++) {
+    const light = (r + k) % 2 === 0;
+    const goal = (D.A[1] === 'P' && r === 0) || (D.B[1] === 'P' && r === BH - 1);
+    g.fillStyle = goal ? (light ? '#b23a32' : '#7a221e') : (light ? '#b9cbc6' : '#4f857f');
+    g.fillRect(k * px, r * px, px, px);
+  }
+  const rr = rng(3);
+  for (let i = 0; i < 20000; i++) { g.fillStyle = `rgba(${rr() < .5 ? '0,0,0' : '255,255,255'},${rr() * 0.03})`; g.fillRect(rr() * c.width, rr() * c.height, 2 + rr() * 6, 1 + rr() * 2); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+const BS = BW * S;
+const top = new THREE.Mesh(new THREE.BoxGeometry(BS, 0.1, BS), [
+  null, null, new THREE.MeshPhysicalMaterial({ map: boardTex(), roughness: 0.35, clearcoat: 0.6, clearcoatRoughness: 0.2 }), null, null, null].map(m => m || new THREE.MeshStandardMaterial({ color: 0x14161b })));
+top.position.y = -0.05; top.receiveShadow = true; scene.add(top);
+const frameMat = new THREE.MeshPhysicalMaterial({ color: 0x111318, roughness: 0.35, metalness: 0.4, clearcoat: 0.8 });
+const frame = new THREE.Mesh(new THREE.BoxGeometry(BS + 0.7, 0.36, BS + 0.7), frameMat); frame.position.y = -0.2; frame.receiveShadow = true; scene.add(frame);
+const trimMat = new THREE.MeshStandardMaterial({ color: 0xc9a14f, metalness: 1, roughness: 0.28, emissive: 0x3a2808 });
+const hb = BS / 2 + 0.35;
+for (const [w, d, x, z] of [[BS + 0.7, 0.05, 0, hb], [BS + 0.7, 0.05, 0, -hb], [0.05, BS + 0.7, hb, 0], [0.05, BS + 0.7, -hb, 0]]) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), trimMat); m.position.set(x, -0.01, z); scene.add(m);
+}
+
+// ---------- lights ----------
+scene.add(new THREE.AmbientLight(0x50607a, 0.35));
+const key = new THREE.DirectionalLight(0xffe2c0, 2.0);
+key.position.set(-8, 16, 6); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 1, far: 50 }); key.shadow.bias = -0.0005; key.shadow.radius = 3;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x7f9cff, 1.0); rim.position.set(7, 6, -10); scene.add(rim);
+
+// ---------- pieces ----------
+function lathe(pts, seg = 32) { return new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg); }
+const base = (r = 0.34) => [[0, 0], [r, 0], [r, 0.05], [r - 0.02, 0.08], [r - 0.05, 0.1], [r - 0.06, 0.13], [r - 0.1, 0.15]];
+const qBody = lathe([...base(0.35), [0.19, 0.24], [0.11, 0.72], [0.2, 0.78], [0.2, 0.81], [0.12, 0.84], [0.15, 0.9], [0.22, 1.06], [0.19, 1.09], [0.1, 1.1], [0.07, 1.14], [0.07, 1.17], [0, 1.2]], 28);
+const cr = []; for (let i = 0; i < 8; i++) { const s = new THREE.SphereGeometry(0.035, 8, 6); const a = i / 8 * Math.PI * 2; s.translate(Math.cos(a) * 0.19, 1.1, Math.sin(a) * 0.19); cr.push(s); }
+{ const s = new THREE.SphereGeometry(0.06, 12, 8); s.translate(0, 1.22, 0); cr.push(s); }
+const qCrown = BGU.mergeGeometries(cr);
+const rBody = lathe([...base(0.33), [0.2, 0.22], [0.17, 0.55], [0.22, 0.6], [0.22, 0.66], [0.21, 0.67], [0.21, 0.8], [0.15, 0.8], [0.15, 0.74], [0, 0.74]], 28);
+const pBody = lathe([...base(0.3), [0.17, 0.2], [0.12, 0.38], [0.15, 0.41], [0.15, 0.44], [0.09, 0.47], [0.12, 0.52], [0.145, 0.6], [0.12, 0.68], [0.06, 0.72], [0, 0.73]], 20);
+const bBody = lathe([...base(0.32), [0.17, 0.22], [0.1, 0.55], [0.17, 0.6], [0.17, 0.63], [0.1, 0.66], [0.14, 0.75], [0.15, 0.85], [0.12, 0.94], [0.06, 1.0], [0.04, 1.02], [0.06, 1.05], [0.03, 1.08], [0, 1.08]], 24);
+const kBody = lathe([...base(0.36), [0.2, 0.25], [0.12, 0.78], [0.21, 0.84], [0.21, 0.87], [0.13, 0.9], [0.16, 0.96], [0.21, 1.12], [0.13, 1.16], [0, 1.17]], 28);
+const kCross = BGU.mergeGeometries([new THREE.BoxGeometry(0.07, 0.24, 0.07).translate(0, 1.27, 0), new THREE.BoxGeometry(0.2, 0.07, 0.07).translate(0, 1.3, 0)]);
+function knightGeo(side) {
+  const sh = new THREE.Shape(); const P = [[-0.16, 0.0], [0.16, 0.0], [0.17, 0.12], [0.13, 0.25], [0.16, 0.33], [0.3, 0.36], [0.36, 0.42], [0.35, 0.5], [0.22, 0.58], [0.12, 0.68], [0.08, 0.76], [0.02, 0.7], [-0.06, 0.74], [-0.14, 0.62], [-0.2, 0.45], [-0.21, 0.25], [-0.19, 0.1]];
+  sh.moveTo(P[0][0], P[0][1]); for (const p of P.slice(1)) sh.lineTo(p[0], p[1]);
+  const h = new THREE.ExtrudeGeometry(sh, { depth: 0.16, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 3, curveSegments: 3 });
+  h.translate(0, 0.17, -0.08); h.rotateY(side === 'A' ? Math.PI / 2 : -Math.PI / 2);
+  const b = lathe([...base(0.33), [0.2, 0.2], [0.18, 0.24], [0, 0.24]], 24);
+  return BGU.mergeGeometries([b.toNonIndexed(), h.toNonIndexed()].map(g => { g.deleteAttribute('uv'); return g; }));
+}
+const SC = 0.62;
+const queenMat = new THREE.MeshPhysicalMaterial({ color: 0xfaf3e2, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1, sheen: 0.4, emissive: 0x2a1d06 });
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd27a, metalness: 1, roughness: 0.2, emissive: 0x8a5a10, emissiveIntensity: 0.6 });
+const rookMat = new THREE.MeshPhysicalMaterial({ color: 0x15214a, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.1, metalness: 0.1 });
+const MAT = { A: queenMat, B: rookMat };
+const SIDE = {}, TYPE = {};
+for (const [id, s, ty, c, r] of D.P0) { SIDE[id] = s; TYPE[id] = ty; }
+function inst(geo, mat, n) { const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n)); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); return m; }
+const GROUPS = [];
+for (const side of ['A', 'B']) for (const ty of ['P', 'N', 'B', 'R', 'Q', 'K']) {
+  const ids = D.P0.filter(p => p[1] === side && p[2] === ty).map(p => p[0]); if (!ids.length) continue;
+  const geo = { P: pBody, B: bBody, R: rBody, Q: qBody, K: kBody }[ty] || knightGeo(side);
+  const meshes = [inst(geo, MAT[side], ids.length)];
+  if (ty === 'Q') meshes.push(inst(qCrown, goldMat, ids.length));
+  if (ty === 'K') meshes.push(inst(kCross, goldMat, ids.length));
+  GROUPS.push({ side, ty, ids, meshes });
+}
+const AIDS = D.P0.filter(p => p[1] === 'A').map(p => p[0]), BIDS = D.P0.filter(p => p[1] === 'B').map(p => p[0]);
+const discTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+const flashGeo = new THREE.PlaneGeometry(1.6, 1.6).rotateX(-Math.PI / 2);
+const flashQ = new THREE.InstancedMesh(flashGeo, new THREE.MeshBasicMaterial({ map: discTex, color: 0xffb040, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 64);
+const flashR = new THREE.InstancedMesh(flashGeo, new THREE.MeshBasicMaterial({ map: discTex, color: 0xff3020, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 64);
+for (const m of [flashQ, flashR]) { m.frustumCulled = false; scene.add(m); }
+function makePoints(max) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(max * 3), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(max * 3), 3));
+  geo.setAttribute('size', new THREE.BufferAttribute(new Float32Array(max), 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { scale: { value: H * 0.5 } },
+    vertexShader: `attribute float size; attribute vec3 color; varying vec3 vC; uniform float scale;
+      void main(){ vC=color; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_PointSize=size*scale/(-mv.z); gl_Position=projectionMatrix*mv; }`,
+    fragmentShader: `varying vec3 vC; void main(){ vec2 p=gl_PointCoord-0.5; float d=length(p)*2.0; float a=exp(-d*d*4.0); if(d>1.0) discard; gl_FragColor=vec4(vC*a,1.0); }`,
+    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  });
+  const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.n = 0;
+  pts.reset = () => { pts.n = 0; };
+  pts.push = (x, y, z, r, g, b, s) => { if (pts.n >= max) return; const i = pts.n++; const P = geo.attributes.position.array, C = geo.attributes.color.array, Sz = geo.attributes.size.array; P[i*3]=x;P[i*3+1]=y;P[i*3+2]=z;C[i*3]=r;C[i*3+1]=g;C[i*3+2]=b;Sz[i]=s; };
+  pts.commit = () => { geo.setDrawRange(0, pts.n); for (const k of ['position', 'color', 'size']) geo.attributes[k].needsUpdate = true; };
+  scene.add(pts); return pts;
+}
+const stars = makePoints(1200);
+{ const r = rng(11); for (let i = 0; i < 1200; i++) { const u = r() * 2 - 1, th = r() * Math.PI * 2, rad = 50 + r() * 40; const s = Math.sqrt(1 - u * u); const b = 0.3 + r() * 0.7; stars.push(Math.cos(th) * s * rad, u * rad * 0.7, Math.sin(th) * s * rad, b, b, b * 1.1, 0.25 + r() * 0.45); } stars.commit(); }
+const fx = makePoints(12000);
+
+// ---------- precompute ----------
+const hist = {}; for (const [id, s, ty, c, r] of D.P0) hist[id] = [[-1, c, r]];
+const capAt = {}; // victim id -> event k
+LOG.forEach((e, k) => { hist[e.id].push([k, e.to[0], e.to[1]]); if (e.cap !== undefined) capAt[e.cap] = k; });
+const evStart = k => TIMES[k][0], evDur = k => TIMES[k][1];
+const MDUR = new Array(N).fill(0.3);
+for (const id in hist) { const h = hist[id]; for (let i = 1; i < h.length; i++) { const k = h[i][0]; const st = evStart(k); const nx = i + 1 < h.length ? evStart(h[i + 1][0]) - st : 0.7; MDUR[k] = Math.max(Math.min(evDur(k), nx), Math.min(nx * 0.85, 0.6)); } }
+const ARR = k => evStart(k) + MDUR[k] * 0.85;
+function histPos(h, t) {
+  let i = 0; while (i + 1 < h.length && evStart(h[i + 1][0]) <= t) i++;
+  const cur = h[i]; if (cur[0] < 0) return [sx(cur[1]), sz(cur[2]), 0];
+  const prev = h[i - 1]; const st = evStart(cur[0]); const u = clamp((t - st) / MDUR[cur[0]]); const e = easeIO(u);
+  return [lerp(sx(prev[1]), sx(cur[1]), e), lerp(sz(prev[2]), sz(cur[2]), e), Math.sin(Math.PI * u)];
+}
+const CAPS = LOG.map((e, k) => e.cap !== undefined ? k : -1).filter(k => k >= 0);
+function counts(t) { let q = AIDS.length, r = BIDS.length; for (const k of CAPS) { if (t >= ARR(k)) { if (LOG[k].s === 'A') r--; else q--; } } return { q, r }; }
+const RES = D.result || [null, 'stall'];
+const WINIDS = RES[0] ? (RES[0] === 'A' ? AIDS : BIDS).filter(id => capAt[id] === undefined) : [];
+const SURV = (RES[1] === 'wipe' && WINIDS.length <= 8) ? WINIDS : [];
+const BT = RES[1] === 'breakthrough' ? LOG[N - 1].to : null;
+const FORM_Z = sz(12);
+function piecePos(id, t) {
+  const [x, z, lift] = histPos(hist[id], t);
+  const si = SURV.indexOf(id);
+  if (si < 0 || t <= T_END + 0.4) return [x, z, lift * 0.25];
+  const v = easeIO((t - T_END - 0.4 - si * 0.15) / 1.6); const fx2 = (si - (SURV.length - 1) / 2) * 1.0;
+  return [lerp(x, fx2, v), lerp(z, FORM_Z, v), Math.sin(Math.PI * v) * 1.2];
+}
+
+// ---------- camera ----------
+const OVER = { tgt: new THREE.Vector3(0, 0, 0.35), dist: 25.5, el: 63 };
+const CLOSE = JSON.parse(params.get('close') || 'null') || D.close || [];
+function closeTgt(a, b, id, t) { const tc = clamp(t, a, b); const v = new THREE.Vector3(); let ws = 0; const n = 31; for (let i = 0; i < n; i++) { const o = -1.4 + 2.8 * i / (n - 1); const w = Math.exp(-o * o / 0.5); const p = histPos(hist[id], tc + o); v.x += p[0] * w; v.z += p[1] * w; ws += w; } v.multiplyScalar(1 / ws); v.z -= 0.9; return v; }
+function camAt(t) {
+  let tgt = OVER.tgt.clone(), dist = OVER.dist, el = OVER.el, az = -6 + 12 * (t / TOTAL);
+  if (t < 3.4) { const u = easeIO(t / 3.4); dist = lerp(11, OVER.dist, u); el = lerp(18, OVER.el, u); az = lerp(-35, -6, u); tgt = new THREE.Vector3(0, 0, lerp(3.5, OVER.tgt.z, u)); }
+  for (const [a, b, id] of CLOSE) {
+    if (t > a - 0.8 && t < b + 0.8) {
+      const w = smooth((t - (a - 0.8)) / 0.8) * smooth(((b + 0.8) - t) / 0.8);
+      tgt.lerp(closeTgt(a, b, id, t), w); dist = lerp(dist, 7.6, w); el = lerp(el, 40, w); az = lerp(az, az + 25 * ((t - a) / (b - a) - 0.5), w);
+    }
+  }
+  if (t > T_END) { const u = easeIO((t - T_END - 0.6) / 2.6); const az2 = -14 + 28 * clamp((t - T_END) / (TOTAL - T_END));
+    if (SURV.length) { dist = lerp(dist, 11.5, u); el = lerp(el, 27, u); az = lerp(az, az2, u); tgt.lerp(new THREE.Vector3(0, 1.6, FORM_Z - 0.4), u); }
+    else if (BT) { dist = lerp(dist, 9.5, u); el = lerp(el, 30, u); az = lerp(az, az2, u); tgt.lerp(new THREE.Vector3(sx(BT[0]), 1.4, sz(BT[1]) - 2.2), u); }
+    else { dist = lerp(dist, 21, u); el = lerp(el, 52, u); az = lerp(az, az2, u); tgt.lerp(new THREE.Vector3(0, 2.2, -1.5), u); } }
+  const a = az * Math.PI / 180, e = el * Math.PI / 180;
+  return { pos: new THREE.Vector3(tgt.x + Math.sin(a) * Math.cos(e) * dist, Math.sin(e) * dist, tgt.z + Math.cos(a) * Math.cos(e) * dist), tgt };
+}
+// ---------- post ----------
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(W / 2, H / 2), 0.5, 0.45, 0.97); composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+const dummy = new THREE.Object3D();
+const GOLD = [1.0, 0.72, 0.28], RED = [1.0, 0.25, 0.18], BLUE = [0.35, 0.5, 1.0];
+function setInst(mesh, i, x, y, z, s) { if (s <= 0.0005) { dummy.position.set(0, -50, 0); dummy.scale.setScalar(0.0001); } else { dummy.position.set(x, y, z); dummy.scale.setScalar(s); } dummy.rotation.set(0, 0, 0); dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix); }
+function render3D(t) {
+  fx.reset();
+  let nfq = 0, nfr = 0;
+  for (const G of GROUPS) {
+    G.ids.forEach((id, i) => {
+      let [x, z, lift] = piecePos(id, t); let sc = SC, y = lift; const side = G.side;
+      const ck = capAt[id];
+      if (ck !== undefined) {
+        const tc = ARR(ck);
+        if (t >= tc) {
+          const a = t - tc; sc = a > 0.45 ? 0 : SC * (1 - a / 0.45); y = a * 3.2;
+          if (a < 0.7) { const r = rng(id * 7 + 3); const fade = Math.pow(1 - a / 0.7, 1.5); for (let j = 0; j < 30; j++) { const th = r() * Math.PI * 2, sp = 0.6 + r() * 1.8, up = 0.5 + r() * 2.4; const col = side === 'A' ? (j % 3 ? GOLD : [1, 1, 1]) : (j % 3 ? BLUE : RED); fx.push(x + Math.cos(th) * sp * a, Math.max(0.02, 0.15 + up * a - 4 * a * a), z + Math.sin(th) * sp * a, col[0] * fade * 1.6, col[1] * fade * 1.6, col[2] * fade * 1.6, 0.11 * (0.6 + r())); } }
+          if (a < 0.5) { const fm = LOG[ck].s === 'A' ? flashQ : flashR; const n = LOG[ck].s === 'A' ? nfq++ : nfr++; if (n < 64) { const k = 1 - a / 0.5; dummy.position.set(x, 0.015, z); dummy.scale.setScalar(0.5 + a * 2); dummy.rotation.set(0, 0, 0); dummy.updateMatrix(); fm.setMatrixAt(n, dummy.matrix); fm.setColorAt(n, new THREE.Color(k, k, k)); } }
+        }
+      }
+      for (const m of G.meshes) setInst(m, i, x, y, z, sc);
+    });
+    for (const m of G.meshes) m.instanceMatrix.needsUpdate = true;
+  }
+  flashQ.count = Math.min(nfq, 64); flashR.count = Math.min(nfr, 64);
+  for (const m of [flashQ, flashR]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
+  // trails of recent moves
+  const k0 = (() => { let lo = 0, hi = N - 1; if (t < TIMES[0][0]) return -1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (TIMES[m][0] <= t) lo = m; else hi = m - 1; } return lo; })();
+  for (let ek = k0; ek >= 0; ek--) {
+    const age = t - evStart(ek); if (age > 2.2) break; if (age > 1.3 + MDUR[ek]) continue;
+    const e = LOG[ek]; const col = e.s === 'A' ? GOLD : RED;
+    const ax = sx(e.from[0]), az = sz(e.from[1]), bx = sx(e.to[0]), bz = sz(e.to[1]);
+    const len = Math.hypot(bx - ax, bz - az); const n = Math.max(4, Math.ceil(len / 0.07));
+    const head = easeIO(age / MDUR[ek]); const fade = Math.pow(clamp(1 - (age - MDUR[ek]) / 1.3), 1.6);
+    for (let i = 0; i <= n; i++) { const u = i / n; if (u > head) break; const f = fade * (0.55 + 0.45 * u); fx.push(lerp(ax, bx, u), 0.05, lerp(az, bz, u), col[0] * f * 1.5, col[1] * f * 1.5, col[2] * f * 1.5, 0.2); }
+    fx.push(bx, 0.06, bz, col[0] * fade * 2, col[1] * fade * 2, col[2] * fade * 2, 0.5 * fade);
+  }
+  if (t > T_END) { const r = rng(Math.floor(t * 30)); for (const id of SURV) { const [x, z, l] = piecePos(id, t); for (let j = 0; j < 30; j++) { const th = r() * Math.PI * 2, rad = 0.2 + r() * 0.5; fx.push(x + Math.cos(th) * rad, 0.1 + r() * 1.1 + l, z + Math.sin(th) * rad, GOLD[0] * 1.3, GOLD[1] * 1.3, GOLD[2], 0.06 + r() * 0.06); } }
+    for (const id of SURV) { if (t > T_END + 0.4) for (let i = 0; i < 10; i++) { const [px, pz, pl] = piecePos(id, t - i * 0.03); fx.push(px, 0.15 + pl, pz, GOLD[0] * (1 - i / 10) * 1.4, GOLD[1] * (1 - i / 10) * 1.4, GOLD[2] * (1 - i / 10), 0.25); } } }
+  fx.commit();
+  const cam = camAt(t); camera.position.copy(cam.pos); camera.lookAt(cam.tgt);
+  bloom.strength = t > T_END ? 0.5 + 0.3 * smooth((t - T_END) / 2) : 0.5;
+  composer.render();
+}
+
+// ---------- overlay ----------
+const TXT = {
+  en: { a: D.title_en[0], vs: 'vs', b: D.title_en[1], hook: 'WHO WINS?', ql: D.label_en[0], rl: D.label_en[1], win: D.win_en, sub: D.sub_en, cta: 'Follow for more chess battles' },
+  ru: { a: D.title_ru[0], vs: 'против', b: D.title_ru[1], hook: 'КТО ПОБЕДИТ?', ql: D.label_ru[0], rl: D.label_ru[1], win: D.win_ru, sub: D.sub_ru, cta: 'Подпишись — больше шахматных битв' },
+};
+function goldGrad(y0, y1) { const g = ctx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, '#fff1c4'); g.addColorStop(0.45, '#f3c25a'); g.addColorStop(0.55, '#d79a2b'); g.addColorStop(1, '#ffe39a'); return g; }
+function fit(text, font, maxW, size) { let s = size; ctx.font = `${s}px ${font}`; while (ctx.measureText(text).width > maxW && s > 16) { s -= 2; ctx.font = `${s}px ${font}`; } return s; }
+function goldText(text, x, y, size, font = 'Corm', maxW = W - 80) {
+  const s = fit(text, font, maxW, size);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(3, s * 0.08); ctx.strokeStyle = 'rgba(20,10,0,0.85)'; ctx.strokeText(text, x, y);
+  ctx.shadowColor = 'rgba(255,170,60,0.7)'; ctx.shadowBlur = s * 0.35; ctx.fillStyle = goldGrad(y - s / 2, y + s / 2); ctx.fillText(text, x, y); ctx.shadowBlur = 0;
+}
+function overlay(t, lang) {
+  const L = TXT[lang];
+  ctx.drawImage(glc, 0, 0);
+  let g = ctx.createLinearGradient(0, 0, 0, 330); g.addColorStop(0, 'rgba(3,4,8,0.92)'); g.addColorStop(1, 'rgba(3,4,8,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, 330);
+  g = ctx.createLinearGradient(0, H - 300, 0, H); g.addColorStop(0, 'rgba(3,4,8,0)'); g.addColorStop(1, 'rgba(3,4,8,0.94)'); ctx.fillStyle = g; ctx.fillRect(0, H - 300, W, 300);
+  const ta = clamp((t - 0.3) / 0.6); const pop = 1 + 0.25 * Math.exp(-Math.max(0, t - 0.3) * 6);
+  ctx.save(); ctx.globalAlpha = ta; ctx.translate(W / 2, 150); ctx.scale(pop, pop);
+  goldText(L.a, 0, -62, 84);
+  ctx.font = 'italic 40px Corm'; ctx.fillStyle = '#e8d6a8'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(L.vs, 0, 2);
+  ctx.save(); goldText(L.b, 0, 62, 84); ctx.restore();
+  ctx.restore();
+  if (t > 0.9 && t < 3.6) { const a = clamp((t - 0.9) / 0.3) * clamp((3.6 - t) / 0.4); const sc = 1 + 0.12 * Math.exp(-(t - 0.9) * 5); ctx.save(); ctx.globalAlpha = a; ctx.translate(W / 2, 640); ctx.scale(sc, sc); fit(L.hook, 'Russo', W - 100, 74); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(L.hook, 0, 0); ctx.shadowColor = 'rgba(255,60,40,0.9)'; ctx.shadowBlur = 30; ctx.fillStyle = '#fff'; ctx.fillText(L.hook, 0, 0); ctx.restore(); }
+  const ca = clamp((t - 1.5) / 0.6); const { q, r } = counts(t);
+  ctx.save(); ctx.globalAlpha = ca; const yL = H - 175; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const [x, label, val, col] of [[W * 0.27, L.ql, q, '#ffd27a'], [W * 0.73, L.rl, r, '#9fb8ff']]) {
+    fit(label, 'Russo', 300, 26); ctx.fillStyle = 'rgba(235,225,200,0.85)'; ctx.fillText(label, x, yL);
+    ctx.font = '72px Russo'; ctx.shadowColor = col; ctx.shadowBlur = 22; ctx.fillStyle = col; ctx.fillText(String(val), x, yL + 62); ctx.shadowBlur = 0;
+  }
+  // tug-of-war bar
+  const bx = 70, bw = W - 140, by = H - 60, bh = 14; const fa = q / AIDS.length, fb = r / BIDS.length; const fr = (fa + fb) ? fa / (fa + fb) : 0.5;
+  ctx.fillStyle = '#3d5bd6'; ctx.shadowColor = 'rgba(90,130,255,0.8)'; ctx.shadowBlur = 12; roundRect(bx, by, bw, bh, 7); ctx.fill();
+  const pg = ctx.createLinearGradient(bx, 0, bx + bw, 0); pg.addColorStop(0, '#b07a22'); pg.addColorStop(1, '#ffe08a');
+  ctx.fillStyle = pg; ctx.shadowColor = 'rgba(255,190,80,0.9)'; ctx.shadowBlur = 16; roundRect(bx, by, Math.max(bh, bw * fr), bh, 7); ctx.fill(); ctx.shadowBlur = 0;
+  ctx.fillStyle = '#fff'; ctx.fillRect(bx + bw * fr - 1.5, by - 6, 3, bh + 12);
+  ctx.restore();
+  if (t > T_END + 0.6) {
+    const a = clamp((t - T_END - 0.6) / 0.5); const sc = 1 + 0.3 * Math.exp(-(t - T_END - 0.6) * 5);
+    ctx.save(); ctx.globalAlpha = a; { const gg = ctx.createRadialGradient(W / 2, 480, 30, W / 2, 480, 360); gg.addColorStop(0, 'rgba(0,0,0,0.6)'); gg.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = gg; ctx.fillRect(0, 300, W, 720); }
+    ctx.translate(W / 2, 410); ctx.scale(sc, sc); goldText(L.win, 0, 0, 92, 'Russo', W - 70); ctx.restore();
+    const a2 = clamp((t - T_END - 1.3) / 0.5);
+    ctx.save(); ctx.globalAlpha = a2; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; fit(L.sub, 'Corm', W - 80, 50); ctx.fillStyle = '#f2e6c8'; ctx.shadowColor = 'rgba(255,200,120,0.6)'; ctx.shadowBlur = 14; ctx.fillText(L.sub, W / 2, 495); ctx.restore();
+    const a3 = clamp((t - T_END - 3.0) / 0.6);
+    ctx.save(); ctx.globalAlpha = a3; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; fit(L.cta, 'Russo', W - 80, 34); ctx.fillStyle = '#26c2a3'; ctx.fillText(L.cta, W / 2, 552); ctx.restore();
+  }
+  if (t < 0.4) { ctx.fillStyle = `rgba(0,0,0,${1 - t / 0.4})`; ctx.fillRect(0, 0, W, H); }
+  if (t > TOTAL - 0.6) { ctx.fillStyle = `rgba(0,0,0,${clamp((t - TOTAL + 0.6) / 0.6)})`; ctx.fillRect(0, 0, W, H); }
+}
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+window.renderFrame = function (t) { render3D(t); const res = []; for (const lang of ['en', 'ru']) { overlay(t, lang); res.push(out.toDataURL('image/jpeg', 0.92)); } return res; };
+window.TOTAL = TOTAL; window.ready = true;
+</script></body></html>

@@ -1,12 +1,12 @@
 name: render
-# Renders the chess reel of the day (EN + RU, sound effects only) on 20 runners in parallel
+# Renders the chess battle reel of the day (EN + RU, sound effects only) on 20 runners in parallel
 # and publishes it as the release "latest". The private bot picks it up from there.
 on:
   schedule:
     - cron: '0 8 * * *'   # 13:00 Almaty
   workflow_dispatch:
     inputs:
-      game: { description: 'game id (empty = next by date)', required: false, default: '' }
+      game: { description: 'battle file name part, e.g. 40R_20Q (empty = next by date)', required: false, default: '' }
 concurrency: { group: render, cancel-in-progress: false }
 permissions: { contents: write }
 env: { PARTS: 20, WORKERS: 4 }
@@ -21,9 +21,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Build spec
-        run: |
-          pip install -q chess
-          python3 daily/gen_spec.py $(python3 pick.py "${{ github.event.inputs.game }}") daily/spec.json
+        run: python3 battle/pick.py "${{ github.event.inputs.game }}" daily/spec.json
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: chess/package-lock.json }
       - run: npm ci && npx puppeteer browsers install chrome-headless-shell
@@ -34,7 +32,7 @@ jobs:
           P=${{ matrix.part }}; A=$((N*P/PARTS)); B=$((N*(P+1)/PARTS))
           for w in $(seq 0 $((WORKERS-1))); do
             a=$((A+(B-A)*w/WORKERS)); b=$((A+(B-A)*(w+1)/WORKERS))
-            PORT=$((8801+w)) node render3.mjs spec.json out $a $b > r$w.log 2>&1 &
+            PORT=$((8801+w)) node render_battle.mjs spec.json out $a $b > r$w.log 2>&1 &
           done
           wait; tail -n 2 r*.log
           test $(ls out/en | wc -l) -ge $((B-A))
@@ -54,8 +52,8 @@ jobs:
         with: { python-version: '3.12' }
       - name: Build spec
         run: |
-          pip install -q chess numpy scipy
-          python3 daily/gen_spec.py $(python3 pick.py "${{ github.event.inputs.game }}") daily/spec.json
+          pip install -q numpy scipy
+          python3 battle/pick.py "${{ github.event.inputs.game }}" daily/spec.json
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
       - uses: actions/cache/restore@v4
         with: { path: chess/seg, key: 'seg-${{ github.run_id }}-0', fail-on-cache-miss: true }
@@ -100,7 +98,7 @@ jobs:
       - name: Sound effects + join
         run: |
           mkdir -p reel && cp daily/spec.json reel/spec.json && date -u +%F > reel/date.txt
-          python3 daily/audio.py daily/spec.json sfx.wav
+          python3 daily/battle_audio.py daily/spec.json sfx.wav
           for L in en ru; do
             for P in $(seq 0 $((PARTS-1))); do echo "file 'seg/${L}_$P.mp4'"; done > list_$L.txt
             ffmpeg -v error -y -f concat -safe 0 -i list_$L.txt -i sfx.wav -map 0:v -map 1:a -c:v copy \
