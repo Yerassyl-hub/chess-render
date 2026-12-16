@@ -118,12 +118,22 @@ if len(sys.argv) > 3:
     mu=np.frombuffer(raw,'<f4').reshape(-1,2).astype(np.float64)
     off=max(0.0, drop-ff); i0=int(off*SR); mu=mu[i0:i0+N]
     if len(mu)<N: mu=np.vstack([mu,np.zeros((N-len(mu),2))])
-    g=np.ones(N); k=int(0.3*SR); g[:k]=np.linspace(0,1,k)
+    # dynamic level: 50 % in calm parts, swells to 100 % on key moves, sacrifices and the mate
+    tgt=np.full(N,0.5)
+    def swell(a,b,lv):
+        i,j=max(0,int(a*SR)),min(N,int(b*SR)); tgt[i:j]=np.maximum(tgt[i:j],lv)
+    for p in SPEC['plies']:
+        if p.get('brill'): swell(p['start']-0.6, p['start']+2.2, 1.0)
+        elif p.get('key'): swell(p['start']-0.4, p['start']+1.4, 0.85)
+    swell(M-0.8, T, 1.0)                                   # the mate and the outro stay big
+    w=int(0.35*SR); ker=np.ones(w)/w                          # smooth ramps (~0.35 s)
+    g=np.convolve(np.pad(tgt,(w//2,w-w//2-1),mode='edge'),ker,mode='valid')
+    k=int(0.3*SR); g[:k]*=np.linspace(0,1,k)
     # duck around the mate boom, fade at the end
     tm=int(M*SR); d=int(1.2*SR); g[tm:tm+d]*=np.linspace(0.35,1,d)
     ke=int(3.0*SR); g[-ke:]*=np.linspace(1,0,ke)
     sfx_peak=max(np.abs(L).max(),np.abs(R).max()); mpk=np.abs(mu).max()+1e-9
-    L=L+mu[:,0]*g*sfx_peak/mpk*0.42; R=R+mu[:,1]*g*sfx_peak/mpk*0.42
+    L=L+mu[:,0]*g*sfx_peak/mpk*0.6; R=R+mu[:,1]*g*sfx_peak/mpk*0.6
 # fade in/out, normalise, soft clip
 fade=np.ones(N); fade[:int(0.5*SR)]=np.linspace(0,1,int(0.5*SR)); fade[-int(0.8*SR):]=np.linspace(1,0,int(0.8*SR))
 st=np.stack([L*fade,R*fade],1); st/=np.abs(st).max(); st=np.tanh(st*2.5)/np.tanh(2.5)*0.9
