@@ -178,7 +178,7 @@ function piecePos(id, t) {
 // ---------- camera ----------
 const OVER = { tgt: new THREE.Vector3(0, 0, 0.35), dist: 25.5, el: 63 };
 const CLOSE = JSON.parse(params.get('close') || 'null') || D.close || [];
-function closeTgt(a, b, id, t) { const tc = clamp(t, a, b); const v = new THREE.Vector3(); let ws = 0; const k0 = Math.floor((tc - 2) * 30); for (let k = k0; k <= k0 + 121; k++) { const ts = k / 30, o = ts - tc; const w = Math.exp(-o * o / 0.5); const p = histPos(hist[id], ts); v.x += p[0] * w; v.z += p[1] * w; ws += w; } // fixed time grid: no aliasing jitter v.multiplyScalar(1 / ws); v.z -= 0.9; return v; }
+function closeTgt(a, b, id, t) { const tc = clamp(t, a, b); const v = new THREE.Vector3(); let ws = 0; const k0 = Math.floor((tc - 2) * 30); for (let k = k0; k <= k0 + 121; k++) { const ts = k / 30, o = ts - tc; const w = Math.exp(-o * o / 0.5); const p = histPos(hist[id], ts); v.x += p[0] * w; v.z += p[1] * w; ws += w; } /* fixed time grid: no aliasing jitter */ v.multiplyScalar(1 / ws); v.z -= 0.9; return v; }
 function camAt(t) {
   let tgt = OVER.tgt.clone(), dist = OVER.dist, el = OVER.el, az = -6 + 12 * (t / TOTAL);
   if (t < 3.4) { const u = easeIO(t / 3.4); dist = lerp(11, OVER.dist, u); el = lerp(18, OVER.el, u); az = lerp(-35, -6, u); tgt = new THREE.Vector3(0, 0, lerp(3.5, OVER.tgt.z, u)); }
